@@ -4,23 +4,26 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Manage catalog</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 <body>
-    <a href="{{ url_for('sponsor_dashboard') }}">Back to dashboard</a>
+<main class="catalog-page">
+    <a class="back-link" href="{{ url_for('sponsor_dashboard') }}">Back to dashboard</a>
     <h1>Manage catalog</h1>
 
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}
-            <p role="status">{{ message }}</p>
+            <p class="message{% if category == 'error' %} message-error{% endif %}" role="status">{{ message }}</p>
         {% endfor %}
     {% endwith %}
 
-    <p><a href="{{ url_for('sponsor_product_search') }}">
+    <p><a class="button-link" href="{{ url_for('sponsor_product_search') }}">
         Search for products to add
     </a></p>
 
     {% if items %}
         <p>{{ items | length }} active products.</p>
+        <div class="driver-orders-table-wrap">
         <table>
             <thead>
                 <tr>
@@ -37,7 +40,7 @@
                         <td>{{ item.category or '—' }}</td>
                         <td>${{ "%.2f" | format(item.price_usd) }} USD</td>
                         <td>
-                            <form method="post"
+                            <form class="inline-form" method="post"
                                   action="{{ url_for('sponsor_remove_catalog_item',
                                                      catalog_item_id=item.catalog_item_id) }}"
                                   onsubmit="return confirm('Remove this product from your catalog?');">
@@ -48,8 +51,10 @@
                 {% endfor %}
             </tbody>
         </table>
+        </div>
     {% else %}
         <p>Your catalog has no active products yet.</p>
     {% endif %}
+</main>
 </body>
 </html>
