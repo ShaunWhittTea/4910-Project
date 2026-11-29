@@ -329,6 +329,22 @@ class SponsorCatalogTests(unittest.TestCase):
         by_id = {row["catalog_item_id"]: row["active"] for row in self.rows()}
         self.assertEqual(by_id, {1: 0, 2: 1})
 
+    def test_policy_blocks_adds_even_when_the_id_is_posted_directly(self):
+        self.sign_in(11)
+        blocked_products = [
+            sample_product(adult_only=True),
+            sample_product(categories=("Sexual Wellness",)),
+            sample_product(title="Handgun holster"),
+        ]
+
+        for blocked in blocked_products:
+            with self.subTest(title=blocked.title):
+                self.provider.get_by_external_id.return_value = blocked
+                response = self.post_add()
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("content guidelines", self.flashes()[-1])
+
+        self.assertEqual(self.rows(), [])
 
 if __name__ == "__main__":
     unittest.main()
