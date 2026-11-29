@@ -88,6 +88,29 @@ class EbayProductApiClientTests(unittest.TestCase):
         self.assertEqual(self.client.search("   "), [])
         open_url.assert_not_called()
 
+    @patch("product_api.urlopen")
+    def test_search_captures_adult_flag_and_categories(self, open_url):
+        open_url.side_effect = [
+            response({"access_token": "fake-token", "expires_in": 7200}),
+            response({"itemSummaries": [{
+                "itemId": "v1|9|0",
+                "title": "Sample item",
+                "price": {"value": "10.00", "currency": "USD"},
+                "adultOnly": True,
+                "categories": [
+                    {"categoryId": "1", "categoryName": "Health & Beauty"}
+                ],
+                "categoryPath": "Health & Beauty|Health Care",
+            }]}),
+        ]
 
+        item = self.client.search("sample")[0]
+
+        self.assertTrue(item.adult_only)
+        self.assertEqual(
+            item.categories,
+            ("Health & Beauty", "Health & Beauty", "Health Care"),
+        )
+        
 if __name__ == "__main__":
     unittest.main()

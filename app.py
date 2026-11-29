@@ -10,6 +10,7 @@ from flask import Flask, flash, render_template, request, session, redirect, url
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import URL, text
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from content_policy import evaluate_product
 from werkzeug.security import check_password_hash, generate_password_hash
 from functools import wraps
 from datetime import datetime, timedelta
@@ -884,6 +885,7 @@ def sponsor_product_search():
     error = None
     searched = False
     status = 200
+    hidden_count = 0
 
     provider = app.config["PRODUCT_API_PROVIDER"]
     source_label = (
@@ -901,7 +903,13 @@ def sponsor_product_search():
         status = 400
     elif query:
         try:
-            products = get_product_search_client().search(query)
+            found_products = get_product_search_client().search(query)
+            products = [
+                product
+                for product in found_products
+                if evaluate_product(product).allowed
+            ]
+            hidden_count = len(found_products) - len(products)
             searched = True
         except (EbayApiError, ValueError):
             app.logger.error(
@@ -917,6 +925,7 @@ def sponsor_product_search():
         error=error,
         searched=searched,
         source_label=source_label,
+        hidden_count=hidden_count
     ), status
 def get_active_sponsor_org_id(user_id):
     """Return the sponsor org for an active sponsor user, else None."""
@@ -1018,6 +1027,20 @@ def sponsor_add_catalog_product():
 
     if product is None:
         flash("That product could not be found.", "error")
+        return redirect(back)
+
+    verdict = evaluate_product(product)
+    if not verdict.allowed:
+        app.logger.info(
+            "Blocked catalog add of %s: %s",
+            product.external_product_id,
+            verdict.reason,
+        )
+        flash(
+            "That product can't be added because it doesn't meet the "
+            "catalog content guidelines.",
+            "error",
+        )
         return redirect(back)
 
     try:

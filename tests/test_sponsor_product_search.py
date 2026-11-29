@@ -152,6 +152,32 @@ class SponsorProductSearchTests(unittest.TestCase):
         self.assertIn("Product search is unavailable", body)
         self.assertNotIn("No eligible USD products", body)
 
+    def test_policy_hides_blocked_listings_and_reports_the_count(self):
+        self.sign_in()
+        self.provider.search.return_value = [
+            ExternalProduct(
+                external_product_id="v1|1|0",
+                title="Travel Thermos",
+                description="Keeps drinks hot.",
+                price_usd=19.99,
+                image_url=None,
+            ),
+            ExternalProduct(
+                external_product_id="v1|2|0",
+                title="Firearm cleaning kit",
+                description=None,
+                price_usd=12.00,
+                image_url=None,
+            ),
+        ]
+
+        response = self.client.get("/sponsor/products/search?q=kit")
+
+        body = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Travel Thermos", body)
+        self.assertNotIn("Firearm cleaning kit", body)
+        self.assertIn("1 listing hidden by the catalog content policy", body)
 
 if __name__ == "__main__":
     unittest.main()

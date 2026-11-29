@@ -69,6 +69,12 @@
         <p>Enter a keyword to search.</p>
     {% endif %}
 
+    {% if hidden_count %}
+        <p>
+            {{ hidden_count }} listing{{ '' if hidden_count == 1 else 's' }} hidden by the catalog content policy.
+        </p>
+    {% endif %}
+
     {% if products %}
         <p>{{ products | length }} products shown.</p>
         <section class="products" aria-label="Search results">
