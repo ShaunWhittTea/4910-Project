@@ -3,10 +3,13 @@ import hmac
 import os
 import click
 import json
+import re
 import secrets
+import time
+import uuid
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
-from flask import Flask, flash, render_template, request, session, redirect, url_for
+from flask import Flask, flash, g, render_template, request, session, redirect, url_for
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import URL, text
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -20,6 +23,7 @@ from product_api import (
     EbayProductApiClient,
     FixtureProductApiClient,
 )
+from operational_logging import configure_operational_logging
 
 load_dotenv()
 
@@ -60,6 +64,60 @@ app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
 db = SQLAlchemy(app)
+operations_logger = configure_operational_logging()
+
+
+@app.before_request
+def begin_operational_request_log():
+    """Attach a generated request identifier and start a duration timer."""
+
+    g.request_id = uuid.uuid4().hex
+    g.request_started_at = time.perf_counter()
+
+
+@app.after_request
+def finish_operational_request_log(response):
+    """Log request metadata without form values, query values, or cookies."""
+
+    duration_ms = round(
+        (time.perf_counter() - getattr(g, "request_started_at", time.perf_counter()))
+        * 1000,
+        2,
+    )
+    request_id = getattr(g, "request_id", uuid.uuid4().hex)
+    response.headers["X-Request-ID"] = request_id
+    operations_logger.info(
+        "request_completed",
+        extra={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+        },
+    )
+    return response
+
+
+@app.get("/health/live")
+def health_live():
+    """Confirm that the web process can serve requests."""
+
+    return {"status": "ok", "service": "wide-load"}
+
+
+@app.get("/health/ready")
+def health_ready():
+    """Confirm that the web process can reach its configured database."""
+
+    try:
+        db.session.execute(text("SELECT 1")).scalar_one()
+    except Exception:
+        db.session.rollback()
+        operations_logger.exception("database_readiness_check_failed")
+        return {"status": "unavailable", "database": "unavailable"}, 503
+
+    return {"status": "ok", "database": "connected"}
 
 
 @app.context_processor
@@ -81,9 +139,71 @@ def valid_csrf_token():
     )
 
 
+SENSITIVE_AUDIT_KEY_PARTS = (
+    "address",
+    "api_key",
+    "authorization",
+    "cookie",
+    "csrf",
+    "email",
+    "password",
+    "phone",
+    "secret",
+    "token",
+)
+AUDIT_EMAIL_PATTERN = re.compile(
+    r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+    re.IGNORECASE,
+)
+AUDIT_BEARER_PATTERN = re.compile(
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]+",
+    re.IGNORECASE,
+)
+
+
+def sanitize_audit_text(value, max_length=500):
+    """Remove common credentials and personal identifiers from audit text."""
+
+    if value is None:
+        return None
+    cleaned = AUDIT_BEARER_PATTERN.sub("Bearer [REDACTED]", str(value))
+    cleaned = AUDIT_EMAIL_PATTERN.sub("[REDACTED EMAIL]", cleaned)
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:max_length]
+
+
+def sanitize_audit_detail(value, depth=0):
+    """Return bounded JSON-safe audit detail without sensitive key values."""
+
+    if depth > 5:
+        return "[TRUNCATED]"
+
+    if isinstance(value, dict):
+        sanitized = {}
+        for raw_key, child in list(value.items())[:50]:
+            key = str(raw_key)[:100]
+            lowered_key = key.lower()
+            if any(part in lowered_key for part in SENSITIVE_AUDIT_KEY_PARTS):
+                continue
+            sanitized[key] = sanitize_audit_detail(child, depth + 1)
+        return sanitized
+
+    if isinstance(value, (list, tuple)):
+        return [sanitize_audit_detail(child, depth + 1) for child in value[:50]]
+
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+
+    return sanitize_audit_text(value, max_length=1000)
+
+
 def write_audit_log(category, actor_user_id=None, target_user_id=None,
                     sponsor_org_id=None, success=True, reason=None,
                     detail=None, username_attempted=None):
+
+    safe_detail = (
+        sanitize_audit_detail(detail) if detail is not None else None
+    )
 
     db.session.execute(
         text("""
@@ -103,8 +223,8 @@ def write_audit_log(category, actor_user_id=None, target_user_id=None,
             "sponsor_org_id": sponsor_org_id,
             "username_attempted": username_attempted,
             "success": success,
-            "reason": reason,
-            "detail": json.dumps(detail) if detail is not None else None
+            "reason": sanitize_audit_text(reason),
+            "detail": json.dumps(safe_detail) if safe_detail is not None else None
         }
     )
 
@@ -3706,6 +3826,20 @@ def sponsor_remove_driver(driver_user_id):
             ),
         )
 
+        write_audit_log(
+            category="ACCOUNT",
+            actor_user_id=get_audit_actor_id(),
+            target_user_id=driver_user_id,
+            sponsor_org_id=sponsor_org_id,
+            success=True,
+            reason="Sponsor removed driver membership",
+            detail={
+                "action": "SPONSOR_MEMBERSHIP_REMOVED",
+                "membership_status": "REMOVED",
+                "mandatory_alert_created": True,
+            },
+        )
+
         if driver["selected_sponsor_org_id"] == sponsor_org_id:
             replacement = db.session.execute(
                 text(
@@ -4757,11 +4891,16 @@ def driver_order_detail(order_id):
                        po.status,
                        po.total_points,
                        po.total_usd,
+                       COALESCE(po.shipping_address, dp.shipping_address)
+                           AS shipping_address,
+                       po.delivery_instructions,
                        po.created_at,
                        s.name AS sponsor_name
                 FROM purchase_order AS po
                 JOIN sponsor_org AS s
                   ON s.sponsor_org_id = po.sponsor_org_id
+                JOIN driver_profile AS dp
+                  ON dp.user_id = po.driver_user_id
                 WHERE po.order_id = :order_id
                   AND po.driver_user_id = :driver_user_id
                 """
@@ -4801,6 +4940,114 @@ def driver_order_detail(order_id):
         order=order,
         order_lines=order_lines,
     )
+
+
+@app.post("/driver/orders/<int:order_id>/update")
+@driver_required
+def driver_update_order(order_id):
+    """Update fulfillment details for an owned order still in PLACED status."""
+
+    if not valid_csrf_token():
+        return "Invalid form token.", 400
+
+    shipping_address = request.form.get("shipping_address", "").strip()
+    delivery_instructions = request.form.get(
+        "delivery_instructions", ""
+    ).strip()
+
+    if not shipping_address:
+        flash("A shipping address is required.", "error")
+        return redirect(url_for("driver_order_detail", order_id=order_id))
+    if len(shipping_address) > 400:
+        flash("The shipping address must be 400 characters or fewer.", "error")
+        return redirect(url_for("driver_order_detail", order_id=order_id))
+    if len(delivery_instructions) > 500:
+        flash(
+            "Delivery instructions must be 500 characters or fewer.",
+            "error",
+        )
+        return redirect(url_for("driver_order_detail", order_id=order_id))
+
+    parameters = {
+        "order_id": order_id,
+        "driver_user_id": session["user_id"],
+        "shipping_address": shipping_address,
+        "delivery_instructions": delivery_instructions or None,
+    }
+
+    try:
+        order = db.session.execute(
+            text(
+                """
+                SELECT order_id, status, sponsor_org_id,
+                       shipping_address, delivery_instructions
+                FROM purchase_order
+                WHERE order_id = :order_id
+                  AND driver_user_id = :driver_user_id
+                FOR UPDATE
+                """
+            ),
+            parameters,
+        ).mappings().first()
+
+        if order is None:
+            db.session.rollback()
+            return "Order not found.", 404
+
+        if order["status"] != "PLACED":
+            db.session.rollback()
+            flash(
+                "This order can no longer be updated because fulfillment "
+                "has already started.",
+                "error",
+            )
+            return redirect(
+                url_for("driver_order_detail", order_id=order_id)
+            )
+
+        update_result = db.session.execute(
+            text(
+                """
+                UPDATE purchase_order
+                SET shipping_address = :shipping_address,
+                    delivery_instructions = :delivery_instructions
+                WHERE order_id = :order_id
+                  AND driver_user_id = :driver_user_id
+                  AND status = 'PLACED'
+                """
+            ),
+            parameters,
+        )
+        if update_result.rowcount != 1:
+            raise RuntimeError("Eligible order was not updated")
+
+        changed_fields = []
+        if order["shipping_address"] != shipping_address:
+            changed_fields.append("shipping_address")
+        if (order["delivery_instructions"] or "") != delivery_instructions:
+            changed_fields.append("delivery_instructions")
+
+        write_audit_log(
+            category="ORDER",
+            actor_user_id=get_audit_actor_id(),
+            target_user_id=session["user_id"],
+            sponsor_org_id=order["sponsor_org_id"],
+            success=True,
+            reason=f"Driver updated order #{order_id}",
+            detail={
+                "action": "ORDER_FULFILLMENT_DETAILS_UPDATED",
+                "order_id": order_id,
+                "changed_fields": changed_fields,
+            },
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Driver order update failed")
+        return "Unable to update this order right now.", 500
+
+    flash(f"Order #{order_id} was updated successfully.", "success")
+    return redirect(url_for("driver_order_detail", order_id=order_id))
 
 
 @app.post("/driver/orders/<int:order_id>/cancel")
@@ -5501,6 +5748,7 @@ def driver_purchase_catalog_item(catalog_item_id):
                        dsm.sponsor_org_id,
                        dsm.point_balance,
                        so.name AS sponsor_name,
+                       dp.shipping_address,
                        CEILING(
                            ci.price_usd / so.point_dollar_value
                        ) AS points_price
@@ -5548,6 +5796,7 @@ def driver_purchase_catalog_item(catalog_item_id):
             "price_usd": item["price_usd"],
             "points_price": points_price,
             "reason": f"Catalog purchase: {item['title']}",
+            "shipping_address": item.get("shipping_address"),
         }
 
         balance_result = db.session.execute(
@@ -5589,10 +5838,10 @@ def driver_purchase_catalog_item(catalog_item_id):
                 """
                 INSERT INTO purchase_order
                     (driver_user_id, sponsor_org_id, placed_by_user_id,
-                     status, total_points, total_usd)
+                     status, total_points, total_usd, shipping_address)
                 VALUES
                     (:driver_user_id, :sponsor_org_id, :actor_user_id,
-                     'PLACED', :points_price, :price_usd)
+                     'PLACED', :points_price, :price_usd, :shipping_address)
                 """
             ),
             purchase_parameters,

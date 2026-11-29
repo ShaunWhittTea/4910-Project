@@ -168,6 +168,8 @@ CREATE TABLE purchase_order (
                        NOT NULL DEFAULT 'PLACED',
   total_points       INT NOT NULL,
   total_usd          DECIMAL(12,2) NOT NULL,
+  shipping_address   VARCHAR(400) NULL,
+  delivery_instructions VARCHAR(500) NULL,
   created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_ord_driver FOREIGN KEY (driver_user_id)    REFERENCES app_user(user_id),
   CONSTRAINT fk_ord_org    FOREIGN KEY (sponsor_org_id)    REFERENCES sponsor_org(sponsor_org_id),
