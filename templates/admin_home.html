@@ -42,10 +42,7 @@
         </div>
     </nav>
 
-
-
     <section class="admin-management">
-
 
         <div class="admin-management-options">
 
@@ -57,7 +54,6 @@
                 <p>Create a new driver and assign them to a sponsor organization.</p>
             </a>
 
-
             <a
                 href="{{ url_for('admin_create_sponsor') }}"
                 class="admin-management-card"
@@ -66,7 +62,6 @@
                 <p>Create a new sponsor and assign or create an organization.</p>
             </a>
 
-
             <a
                 href="{{ url_for('admin_create_admin') }}"
                 class="admin-management-card"
@@ -74,19 +69,23 @@
                 <h3>Create Admin</h3>
                 <p>Create another administrator account.</p>
             </a>
-            
+
             <a
                 href="{{ url_for('admin_user_index') }}"
                 class="admin-management-card"
             >
                 <h3>User Index</h3>
-                <p>View, search, and impersonate admins, sponsors, and drivers.</p>
+                <p>View and search admins, sponsors, drivers, and sponsor organizations.</p>
             </a>
-            <a class="button-link"
-   href="{{ url_for('admin_bulk_import') }}">
-    Bulk Import
-</a>
-            
+
+            <a
+                href="{{ url_for('admin_bulk_import') }}"
+                class="admin-management-card"
+            >
+                <h3>Bulk Import</h3>
+                <p>Preview and import multiple users or sponsor organizations using CSV files.</p>
+            </a>
+
             <a
                 href="{{ url_for('admin_audit_logs') }}"
                 class="admin-management-card"
