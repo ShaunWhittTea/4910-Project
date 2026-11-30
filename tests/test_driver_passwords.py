@@ -80,7 +80,7 @@ class DriverPasswordTests(unittest.TestCase):
         body = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
         self.assertIn(driver_app.PASSWORD_RESET_REQUEST_MESSAGE, body)
-        self.assertIn("Local testing link", body)
+        self.assertIn("Testing reset link", body)
         sender.assert_called_once()
         self.assertEqual(sender.call_args.kwargs["email"], "driver@example.com")
         self.assertIn(
@@ -107,6 +107,59 @@ class DriverPasswordTests(unittest.TestCase):
             response.get_data(as_text=True),
         )
         sender.assert_not_called()
+
+    def test_designated_fake_email_shows_reset_link_without_email_sender(self):
+        driver_app.app.config.update(
+            TESTING=False,
+            PASSWORD_RESET_SHOW_LINK=False,
+        )
+        user = {
+            "user_id": 42,
+            "email": "professor@example.test",
+            "first_name": "Professor",
+            "password_hash": generate_password_hash("TestDriver1!"),
+        }
+
+        with patch.object(
+            driver_app.db.session,
+            "execute",
+            return_value=mapping_result(user),
+        ):
+            response = self.client.post(
+                "/driver/password/forgot",
+                data={"email": "professor@example.test"},
+            )
+
+        body = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Testing reset link", body)
+        self.assertIn("Continue to reset your password", body)
+
+    def test_real_email_hides_reset_link_when_delivery_is_not_configured(self):
+        driver_app.app.config.update(
+            TESTING=False,
+            PASSWORD_RESET_SHOW_LINK=False,
+        )
+        user = {
+            "user_id": 42,
+            "email": "driver@example.com",
+            "first_name": "Driver",
+            "password_hash": generate_password_hash("CurrentPassword1!"),
+        }
+
+        with patch.object(
+            driver_app.db.session,
+            "execute",
+            return_value=mapping_result(user),
+        ):
+            response = self.client.post(
+                "/driver/password/forgot",
+                data={"email": "driver@example.com"},
+            )
+
+        body = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Continue to reset your password", body)
 
     def test_invalid_and_expired_reset_tokens_show_recovery_guidance(self):
         invalid_response = self.client.get(

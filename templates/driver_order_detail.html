@@ -91,6 +91,55 @@
             {% endif %}
         </section>
 
+        <section class="order-update-section">
+            <h2>Fulfillment Details</h2>
+            {% if order.status == 'PLACED' %}
+                <p>
+                    You may correct the shipping address or delivery
+                    instructions before your sponsor begins processing the order.
+                </p>
+                <form
+                    method="POST"
+                    action="{{ url_for('driver_update_order', order_id=order.order_id) }}"
+                >
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <label for="shipping-address">Shipping Address</label>
+                    <textarea
+                        id="shipping-address"
+                        name="shipping_address"
+                        maxlength="400"
+                        required
+                    >{{ order.shipping_address or '' }}</textarea>
+
+                    <label for="delivery-instructions">
+                        Delivery Instructions (optional)
+                    </label>
+                    <textarea
+                        id="delivery-instructions"
+                        name="delivery_instructions"
+                        maxlength="500"
+                    >{{ order.delivery_instructions or '' }}</textarea>
+
+                    <button type="submit">Update Order</button>
+                </form>
+            {% else %}
+                <p>
+                    <strong>Shipping Address:</strong>
+                    {{ order.shipping_address or 'Not recorded' }}
+                </p>
+                {% if order.delivery_instructions %}
+                    <p>
+                        <strong>Delivery Instructions:</strong>
+                        {{ order.delivery_instructions }}
+                    </p>
+                {% endif %}
+                <p>
+                    Fulfillment details can only be updated while an order is
+                    in Placed status.
+                </p>
+            {% endif %}
+        </section>
+
         <section class="order-cancel-section">
             {% if order.status == 'PLACED' %}
                 <p>

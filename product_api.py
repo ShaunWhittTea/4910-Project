@@ -18,6 +18,8 @@ class ExternalProduct:
     price_usd: float
     image_url: str | None
     availability: str = "AVAILABLE"
+    categories: tuple[str, ...] = ()
+    adult_only: bool = False
 
 
 class ProductApiClient(Protocol):
@@ -220,6 +222,23 @@ class EbayProductApiClient:
         if not isinstance(description, str):
             description = None
 
+        categories = []
+        raw_categories = item.get("categories")
+        if isinstance(raw_categories, list):
+            for category in raw_categories:
+                if isinstance(category, dict) and isinstance(
+                    category.get("categoryName"), str
+                ):
+                    categories.append(category["categoryName"])
+
+        category_path = item.get("categoryPath")
+        if isinstance(category_path, str):
+            categories.extend(
+                part.strip() for part in category_path.split("|") if part.strip()
+            )
+
+        adult_only = item.get("adultOnly") is True
+
         return ExternalProduct(
             external_product_id=item_id,
             title=title,
@@ -227,6 +246,8 @@ class EbayProductApiClient:
             price_usd=price_usd,
             image_url=image_url if isinstance(image_url, str) else None,
             availability=availability,
+            categories=tuple(categories),
+            adult_only=adult_only,
         )
 
     def search(self, query: str) -> list[ExternalProduct]:

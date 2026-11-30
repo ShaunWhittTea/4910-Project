@@ -1,0 +1,38 @@
+name: Automated tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DB_USER: test-user
+      DB_PASSWORD: test-password
+      DB_HOST: localhost
+      DB_PORT: "3306"
+      DB_NAME: test-database
+      SECRET_KEY: ci-only-secret-key
+      PRODUCT_API_PROVIDER: fixture
+      PASSWORD_RESET_SHOW_LINK: "true"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run automated tests
+        run: python -m unittest discover -s tests -v

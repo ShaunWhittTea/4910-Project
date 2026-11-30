@@ -134,6 +134,8 @@ class DriverMultiSponsorAlertTests(unittest.TestCase):
         self.assertIn("Your points changed", body)
         self.assertIn("new balance is 275 points", body)
         self.assertIn("Order #12 placed", body)
+        self.assertIn("Sponsor-removal alerts (required)", body)
+        self.assertIn("They cannot be disabled", body)
 
     def test_driver_can_disable_point_alerts(self):
         with (
@@ -154,6 +156,46 @@ class DriverMultiSponsorAlertTests(unittest.TestCase):
         self.assertFalse(parameters["point_alerts_enabled"])
         self.assertTrue(parameters["order_alerts_enabled"])
         commit.assert_called_once_with()
+
+    def test_driver_can_disable_order_summary_alerts(self):
+        with (
+            patch.object(
+                driver_app.db.session,
+                "execute",
+                side_effect=[active_driver_result(), MagicMock()],
+            ) as execute,
+            patch.object(driver_app.db.session, "commit") as commit,
+        ):
+            response = self.client.post(
+                "/driver/notifications",
+                data={"point_alerts_enabled": "on"},
+            )
+
+        self.assertEqual(response.status_code, 302)
+        parameters = execute.call_args_list[1].args[1]
+        self.assertTrue(parameters["point_alerts_enabled"])
+        self.assertFalse(parameters["order_alerts_enabled"])
+        commit.assert_called_once_with()
+
+    def test_mandatory_sponsor_removal_alert_ignores_optional_preferences(self):
+        with patch.object(
+            driver_app.db.session,
+            "execute",
+            return_value=MagicMock(),
+        ) as execute:
+            driver_app.create_driver_notification(
+                driver_user_id=42,
+                sponsor_org_id=7,
+                notification_type="SPONSOR_REMOVAL",
+                title="Sponsor membership ended",
+                message="Safe Freight removed this membership.",
+            )
+
+        query = str(execute.call_args.args[0])
+        parameters = execute.call_args.args[1]
+        self.assertIn("INSERT INTO driver_notification", query)
+        self.assertNotIn("driver_profile", query)
+        self.assertEqual(parameters["notification_type"], "SPONSOR_REMOVAL")
 
     def test_point_history_shows_resulting_sponsor_balance(self):
         history = [{

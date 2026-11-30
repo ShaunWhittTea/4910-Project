@@ -37,6 +37,8 @@ def sample_order(status="PLACED"):
         "status": status,
         "total_points": 1200,
         "total_usd": 12.00,
+        "shipping_address": "100 Test Route",
+        "delivery_instructions": "Test receiving desk",
         "created_at": datetime(2026, 10, 20, 15, 45),
         "sponsor_name": "Safe Freight",
     }
@@ -71,6 +73,7 @@ class DriverOrderTests(unittest.TestCase):
             login_session["user_id"] = 42
             login_session["role"] = role
             login_session["sponsor_org_id"] = 7
+            login_session["_csrf_token"] = "test-csrf-token"
 
     def test_purchase_history_requires_driver_account(self):
         response = self.client.get("/driver/orders")
@@ -143,6 +146,8 @@ class DriverOrderTests(unittest.TestCase):
         self.assertIn("Travel Mug", body)
         self.assertIn("1200", body)
         self.assertIn("Cancel Order", body)
+        self.assertIn("Update Order", body)
+        self.assertIn("100 Test Route", body)
 
         detail_parameters = execute.call_args_list[1].args[1]
         lines_parameters = execute.call_args_list[2].args[1]
@@ -171,6 +176,128 @@ class DriverOrderTests(unittest.TestCase):
             execute.call_args_list[1].args[1],
             {"order_id": 999, "driver_user_id": 42},
         )
+
+    def test_driver_can_update_eligible_order_fulfillment_details(self):
+        self.sign_in()
+        update_result = MagicMock(rowcount=1)
+        existing_order = {
+            "order_id": 501,
+            "status": "PLACED",
+            "sponsor_org_id": 7,
+            "shipping_address": "100 Test Route",
+            "delivery_instructions": None,
+        }
+
+        with (
+            patch.object(
+                driver_app.db.session,
+                "execute",
+                side_effect=[
+                    active_driver_result(),
+                    query_result(existing_order),
+                    update_result,
+                    MagicMock(),
+                ],
+            ) as execute,
+            patch.object(driver_app.db.session, "commit") as commit,
+        ):
+            response = self.client.post(
+                "/driver/orders/501/update",
+                data={
+                    "csrf_token": "test-csrf-token",
+                    "shipping_address": "200 Updated Test Route",
+                    "delivery_instructions": "Use the side entrance",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.location.endswith("/driver/orders/501"))
+        commit.assert_called_once_with()
+
+        update_query = str(execute.call_args_list[2].args[0])
+        update_parameters = execute.call_args_list[2].args[1]
+        self.assertIn("status = 'PLACED'", update_query)
+        self.assertIn("driver_user_id = :driver_user_id", update_query)
+        self.assertEqual(
+            update_parameters["shipping_address"],
+            "200 Updated Test Route",
+        )
+        self.assertEqual(
+            update_parameters["delivery_instructions"],
+            "Use the side entrance",
+        )
+
+        audit_parameters = execute.call_args_list[3].args[1]
+        self.assertIn("ORDER_FULFILLMENT_DETAILS_UPDATED", audit_parameters["detail"])
+        self.assertNotIn("200 Updated Test Route", audit_parameters["detail"])
+        self.assertNotIn("side entrance", audit_parameters["detail"])
+
+    def test_driver_cannot_update_order_after_fulfillment_starts(self):
+        self.sign_in()
+        existing_order = {
+            "order_id": 501,
+            "status": "SHIPPED",
+            "sponsor_org_id": 7,
+            "shipping_address": "100 Test Route",
+            "delivery_instructions": None,
+        }
+
+        with (
+            patch.object(
+                driver_app.db.session,
+                "execute",
+                side_effect=[active_driver_result(), query_result(existing_order)],
+            ) as execute,
+            patch.object(driver_app.db.session, "commit") as commit,
+            patch.object(driver_app.db.session, "rollback") as rollback,
+        ):
+            response = self.client.post(
+                "/driver/orders/501/update",
+                data={
+                    "csrf_token": "test-csrf-token",
+                    "shipping_address": "200 Updated Test Route",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(execute.call_count, 2)
+        commit.assert_not_called()
+        rollback.assert_called_once_with()
+
+    def test_order_update_validates_token_and_field_lengths(self):
+        self.sign_in()
+
+        with patch.object(
+            driver_app.db.session,
+            "execute",
+            side_effect=[active_driver_result()],
+        ) as execute:
+            response = self.client.post(
+                "/driver/orders/501/update",
+                data={
+                    "csrf_token": "wrong-token",
+                    "shipping_address": "100 Test Route",
+                },
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(execute.call_count, 1)
+
+        with patch.object(
+            driver_app.db.session,
+            "execute",
+            side_effect=[active_driver_result()],
+        ) as execute:
+            response = self.client.post(
+                "/driver/orders/501/update",
+                data={
+                    "csrf_token": "test-csrf-token",
+                    "shipping_address": "x" * 401,
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(execute.call_count, 1)
 
     def test_placed_order_can_be_canceled_with_confirmation(self):
         self.sign_in()
@@ -214,6 +341,7 @@ class DriverOrderTests(unittest.TestCase):
         self.assertIn("Order #501 was canceled successfully.", body)
         self.assertIn("Cancelled", body)
         self.assertNotIn("Cancel Order", body)
+        self.assertNotIn("Update Order", body)
         commit.assert_called_once_with()
 
         update_query = str(execute.call_args_list[2].args[0])
@@ -308,6 +436,103 @@ class DriverOrderTests(unittest.TestCase):
         self.assertIn("cannot be canceled", body)
         self.assertIn("Delivered", body)
 
+    def get_history(self, rows=None, **query):
+        self.sign_in()
+        with patch.object(
+            driver_app.db.session,
+            "execute",
+            side_effect=[
+                active_driver_result(),
+                query_rows_result(rows if rows is not None else []),
+            ],
+        ) as execute:
+            response = self.client.get("/driver/orders", query_string=query)
+        return response, execute
+
+    def test_history_filters_use_bound_parameters_and_driver_scope(self):
+        response, execute = self.get_history(
+            q="mug",
+            status="shipped",
+            **{"from": "2026-10-01", "to": "2026-10-31"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        query = str(execute.call_args_list[1].args[0])
+        params = execute.call_args_list[1].args[1]
+        self.assertIn("po.driver_user_id = :driver_user_id", query)
+        self.assertIn("po.status = :status", query)
+        self.assertIn("ESCAPE '!'", query)
+        self.assertIn("po.created_at >= :date_from", query)
+        self.assertIn("po.created_at < :date_to_end", query)
+        self.assertNotIn("mug", query)
+        self.assertEqual(
+            params,
+            {
+                "driver_user_id": 42,
+                "status": "SHIPPED",
+                "keyword": "%mug%",
+                "date_from": "2026-10-01",
+                "date_to_end": "2026-11-01",
+            },
+        )
+
+    def test_numeric_search_matches_order_number_or_item_name(self):
+        response, execute = self.get_history(q="#501")
+
+        self.assertEqual(response.status_code, 200)
+        query = str(execute.call_args_list[1].args[0])
+        params = execute.call_args_list[1].args[1]
+        self.assertIn("po.order_id = :order_id", query)
+        self.assertEqual(params["order_id"], 501)
+        self.assertEqual(params["keyword"], "%#501%")
+
+    def test_search_wildcards_are_treated_literally(self):
+        response, execute = self.get_history(q="50%_")
+
+        self.assertEqual(response.status_code, 200)
+        params = execute.call_args_list[1].args[1]
+        self.assertEqual(params["keyword"], "%50!%!_%")
+        self.assertNotIn("order_id", params)
+
+    def test_invalid_history_filters_are_rejected_before_querying(self):
+        invalid_filters = [
+            {"status": "DROP"},
+            {"from": "2026-13-40"},
+            {"to": "yesterday"},
+            {"from": "2026-11-02", "to": "2026-11-01"},
+            {"q": "x" * 101},
+        ]
+        self.sign_in()
+
+        for query in invalid_filters:
+            with self.subTest(query=query):
+                with patch.object(
+                    driver_app.db.session,
+                    "execute",
+                    side_effect=[active_driver_result()],
+                ) as execute:
+                    response = self.client.get(
+                        "/driver/orders", query_string=query
+                    )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(execute.call_count, 1)
+
+    def test_filtered_history_with_no_matches_keeps_controls(self):
+        response, _ = self.get_history(q="zzznomatch")
+
+        body = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("No matching purchases", body)
+        self.assertNotIn("No purchases yet", body)
+        self.assertIn('name="status"', body)
+        self.assertIn('value="zzznomatch"', body)
+        self.assertIn("Clear filters", body)
+
+    def test_filters_do_not_change_unfiltered_empty_state(self):
+        response, _ = self.get_history()
+
+        self.assertIn("No purchases yet", response.get_data(as_text=True))
 
 if __name__ == "__main__":
     unittest.main()

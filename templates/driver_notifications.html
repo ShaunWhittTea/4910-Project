@@ -19,6 +19,16 @@
     {% endwith %}
 
     <h2>Alert Preferences</h2>
+    <section class="mandatory-alert" aria-label="Required alerts">
+        <label>
+            <input type="checkbox" checked disabled>
+            Sponsor-removal alerts (required)
+        </label>
+        <p>
+            These alerts are always enabled so you know when participation in
+            a sponsor program ends. They cannot be disabled.
+        </p>
+    </section>
     <form method="POST">
         <label>
             <input type="checkbox" name="point_alerts_enabled"

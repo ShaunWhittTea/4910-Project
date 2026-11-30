@@ -79,22 +79,21 @@
                 href="{{ url_for('admin_user_index') }}"
                 class="admin-management-card"
             >
-            <h3>User Index</h3>
-            <p>View, Search, and Impersonate Admins, Sponsors, and Drivers.</p>
-            
-            <a href="{{ url_for('admin_audit_logs') }}"
-            class="admin-management-card"
-            >
-                <h3>Audits</h3>
-                <p>Spectate Audits produced across the application</p>
+                <h3>User Index</h3>
+                <p>View, search, and impersonate admins, sponsors, and drivers.</p>
             </a>
             <a class="button-link"
    href="{{ url_for('admin_bulk_import') }}">
     Bulk Import
 </a>
             
-</a>
-</a>
+            <a
+                href="{{ url_for('admin_audit_logs') }}"
+                class="admin-management-card"
+            >
+                <h3>Audits</h3>
+                <p>Review audit activity produced across the application.</p>
+            </a>
 
         </div>
 
