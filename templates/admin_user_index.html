@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -8,10 +7,51 @@
     <title>User Index</title>
 
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+
+    <style>
+        .admin-page .user-index-container {
+            width: 95%;
+            max-width: 1100px;
+            box-sizing: border-box;
+        }
+
+        .user-tabs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .user-table-wrapper {
+            width: 100%;
+            overflow-x: auto;
+        }
+
+        .user-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .user-table th,
+        .user-table td {
+            padding: 14px 12px;
+            text-align: left;
+            vertical-align: middle;
+            border-bottom: 1px solid #dddddd;
+        }
+
+        .user-table th {
+            white-space: nowrap;
+        }
+
+        .date-created {
+            white-space: nowrap;
+        }
+    </style>
 </head>
 
 <body class="admin-page">
-     <nav class="navbar">
+
+    <nav class="navbar">
         <div class="brand">
             <i class="fa-solid fa-car"></i>
             <span class="brand-name">WIDE LOAD</span>
@@ -38,7 +78,8 @@
 <main class="container user-index-container">
 
     <h1>User Index</h1>
-    <p>View and search all registered users.</p>
+
+    <p>View and search all registered users and sponsor organizations.</p>
 
     <input
         type="search"
@@ -48,64 +89,168 @@
     >
 
     <div class="user-tabs">
+
         <button type="button" class="user-tab active"
-                onclick="showTab('ADMIN', this)">Admins</button>
+                onclick="showTab('ADMIN', this)">
+            Admins
+        </button>
 
         <button type="button" class="user-tab"
-                onclick="showTab('SPONSOR', this)">Sponsors</button>
+                onclick="showTab('SPONSOR', this)">
+            Sponsors
+        </button>
 
         <button type="button" class="user-tab"
-                onclick="showTab('DRIVER', this)">Drivers</button>
+                onclick="showTab('DRIVER', this)">
+            Drivers
+        </button>
+
+        <button type="button" class="user-tab"
+                onclick="showTab('ORGANIZATION', this)">
+            Sponsor Organizations
+        </button>
+
     </div>
 
-    <table class="user-table">
-        <thead>
-            <tr>
-                <th>Name</th>
-                <th>Email</th>
-                <th>Sponsor Organization</th>
-            </tr>
-        </thead>
+    <!-- User table -->
 
-        <tbody id="userTableBody">
-            {% for user in users %}
-            <tr class="user-row"
-                data-role="{{ user['role'] }}"
-                data-name="{{ (user['first_name'] ~ ' ' ~ user['last_name']) | lower }}"
-                data-organization="{{ (user['organization_name'] or '') | lower }}">
+    <div class="user-table-wrapper" id="userTable">
 
-<td>
-    <a href="{{ url_for('admin_user_detail', user_id=user['user_id']) }}">
-        {{ user['first_name'] }} {{ user['last_name'] }}
-    </a>
-</td>
+        <table class="user-table">
 
-<td>{{ user['email'] }}</td>
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Sponsor Organization</th>
+                    <th>Date Created</th>
+                </tr>
+            </thead>
 
-<td>
-    {% if user['sponsor_org_id'] %}
-        <a href="{{ url_for('admin_organization_detail',
-                           sponsor_org_id=user['sponsor_org_id']) }}">
-            {{ user['organization_name'] }}
-        </a>
-    {% else %}
-        —
-    {% endif %}
-</td>
+            <tbody id="userTableBody">
 
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
+                {% for user in users %}
+
+                <tr class="user-row"
+                    data-role="{{ user['role'] }}"
+                    data-name="{{ (user['first_name'] ~ ' ' ~ user['last_name']) | lower }}"
+                    data-organization="{{ (user['organization_name'] or '') | lower }}"
+                    data-email="{{ user['email'] | lower }}">
+
+                    <td>
+                        <a href="{{ url_for('admin_user_detail',
+                                           user_id=user['user_id']) }}">
+                            {{ user['first_name'] }}
+                            {{ user['last_name'] }}
+                        </a>
+                    </td>
+
+                    <td>{{ user['email'] }}</td>
+
+                    <td>
+                        {% if user['sponsor_org_id'] %}
+
+                            <a href="{{ url_for('admin_organization_detail',
+                                               sponsor_org_id=user['sponsor_org_id']) }}">
+                                {{ user['organization_name'] }}
+                            </a>
+
+                        {% else %}
+
+                            —
+
+                        {% endif %}
+                    </td>
+
+                    <td class="date-created">
+                        {% if user['created_at'] %}
+                            {{ user['created_at'].strftime('%m/%d/%Y') }}
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+
+                </tr>
+
+                {% endfor %}
+
+            </tbody>
+
+        </table>
+
+    </div>
+
+    <!-- Sponsor organization table -->
+
+    <div class="user-table-wrapper"
+         id="organizationTable"
+         style="display: none;">
+
+        <table class="user-table">
+
+            <thead>
+                <tr>
+                    <th>Organization Name</th>
+                    <th>Contact Email</th>
+                    <th>Status</th>
+                    <th>Date Created</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+                {% for organization in organizations %}
+
+                <tr class="user-row"
+                    data-role="ORGANIZATION"
+                    data-name="{{ organization['name'] | lower }}"
+                    data-organization="{{ organization['name'] | lower }}"
+                    data-email="{{ organization['contact_email'] | lower }}">
+
+                    <td>
+                        <a href="{{ url_for('admin_organization_detail',
+                                           sponsor_org_id=organization['sponsor_org_id']) }}">
+                            {{ organization['name'] }}
+                        </a>
+                    </td>
+
+                    <td>
+                        {{ organization['contact_email'] }}
+                    </td>
+
+                    <td>
+                        {{ organization['status'] }}
+                    </td>
+
+                    <td class="date-created">
+                        {% if organization['created_at'] %}
+                            {{ organization['created_at'].strftime('%m/%d/%Y') }}
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+
+                </tr>
+
+                {% endfor %}
+
+            </tbody>
+
+        </table>
+
+    </div>
 
     <p id="noResults" style="display: none;">
         No users found.
     </p>
 
     <div class="actions">
-        <a class="button-link" href="{{ url_for('admin_home') }}">
+
+        <a class="button-link"
+           href="{{ url_for('admin_home') }}">
             Back to Admin Home
         </a>
+
     </div>
 
 </main>
@@ -114,6 +259,7 @@
     let activeRole = "ADMIN";
 
     function showTab(role, button) {
+
         activeRole = role;
 
         document.querySelectorAll(".user-tab").forEach(tab => {
@@ -121,24 +267,43 @@
         });
 
         button.classList.add("active");
+
+        const userTable = document.getElementById("userTable");
+        const organizationTable = document.getElementById("organizationTable");
+
+        if (role === "ORGANIZATION") {
+            userTable.style.display = "none";
+            organizationTable.style.display = "";
+        } else {
+            userTable.style.display = "";
+            organizationTable.style.display = "none";
+        }
+
         filterUsers();
     }
 
     function filterUsers() {
+
         const search = document.getElementById("userSearch")
             .value.trim().toLowerCase();
 
         const rows = document.querySelectorAll(".user-row");
+
         let visibleCount = 0;
 
         rows.forEach(row => {
+
             const role = row.dataset.role;
             const name = row.dataset.name;
             const organization = row.dataset.organization;
+            const email = row.dataset.email;
 
             const matchesRole = role === activeRole;
+
             const matchesSearch =
-                name.includes(search) || organization.includes(search);
+                name.includes(search) ||
+                organization.includes(search) ||
+                email.includes(search);
 
             const visible = matchesRole && matchesSearch;
 
@@ -147,7 +312,13 @@
             if (visible) visibleCount++;
         });
 
-        document.getElementById("noResults").style.display =
+        const noResults = document.getElementById("noResults");
+
+        noResults.textContent = activeRole === "ORGANIZATION"
+            ? "No sponsor organizations found."
+            : "No users found.";
+
+        noResults.style.display =
             visibleCount === 0 ? "block" : "none";
     }
 

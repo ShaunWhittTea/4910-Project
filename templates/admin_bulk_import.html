@@ -1,0 +1,1118 @@
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Bulk Import</title>
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='styles.css') }}">
+
+    <style>
+        .admin-page .bulk-import-container {
+            width: 95%;
+            max-width: 1100px;
+            box-sizing: border-box;
+            margin: 30px auto;
+            padding: 30px;
+        }
+
+        .bulk-import-container .account-management {
+            width: 100%;
+            box-sizing: border-box;
+            margin-bottom: 25px;
+            padding: 25px;
+        }
+
+        /* Center the upload form */
+        .upload-section h2 {
+            text-align: center;
+        }
+
+        .bulk-import-container #bulk-import-form {
+            width: 100%;
+            max-width: 500px;
+            margin: 0 auto;
+            box-sizing: border-box;
+        }
+
+        #bulk-import-form select,
+        #bulk-import-form button {
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        /* Drag and drop area */
+        .csv-drop-zone {
+            border: 2px dashed #b5b5b5;
+            border-radius: 8px;
+            padding: 25px 15px;
+            margin: 10px 0 20px;
+            text-align: center;
+            background-color: #f8f9fa;
+            transition: background-color 0.2s, border-color 0.2s;
+        }
+
+        .csv-drop-zone.drag-over {
+            border-color: #1957cc;
+            background-color: #e8f0ff;
+        }
+
+        .csv-drop-zone p {
+            margin: 8px 0;
+        }
+
+        .csv-drop-zone input[type="file"] {
+            max-width: 100%;
+            margin: 10px 0;
+        }
+
+        #file-status {
+            font-size: 14px;
+            font-weight: bold;
+            overflow-wrap: anywhere;
+        }
+
+        /* Notification messages */
+        .import-notice {
+            padding: 15px;
+            margin: 15px 0;
+            border-radius: 6px;
+            line-height: 1.5;
+        }
+
+        .import-info {
+            background-color: #e8f0ff;
+            border: 1px solid #a8c5ff;
+            color: #17458f;
+        }
+
+        .import-success {
+            background-color: #e8f5e9;
+            border: 1px solid #81c784;
+            color: #256029;
+        }
+
+        .import-warning {
+            background-color: #fff4e0;
+            border: 1px solid #e5b45c;
+            color: #855500;
+        }
+
+        .import-error {
+            background-color: #fdeaea;
+            border: 1px solid #e6a0a0;
+            color: #a12626;
+        }
+
+        .import-notice a {
+            color: inherit;
+            font-weight: bold;
+            text-decoration: underline;
+        }
+
+        /* Tables */
+        .table-wrapper {
+            width: 100%;
+            overflow-x: auto;
+        }
+
+        .import-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+            font-size: 14px;
+        }
+
+        .import-table th,
+        .import-table td {
+            padding: 14px 12px;
+            text-align: left;
+            vertical-align: top;
+            border-bottom: 1px solid #dddddd;
+        }
+
+        .import-table th {
+            background-color: #f0f2f5;
+            font-weight: bold;
+            white-space: nowrap;
+        }
+
+        .import-table tbody tr:hover {
+            background-color: #f8f9fa;
+        }
+
+        .history-table {
+            min-width: 850px;
+        }
+
+        .history-table td:nth-child(1) {
+            min-width: 115px;
+        }
+
+        .history-table td:nth-child(2) {
+            min-width: 90px;
+        }
+
+        .history-table td:nth-child(3) {
+            min-width: 100px;
+        }
+
+        .history-table td:nth-child(4) {
+            min-width: 140px;
+            max-width: 220px;
+            overflow-wrap: anywhere;
+        }
+
+        .history-table td:nth-child(5),
+        .history-table td:nth-child(6),
+        .history-table td:nth-child(7),
+        .history-table th:nth-child(5),
+        .history-table th:nth-child(6),
+        .history-table th:nth-child(7) {
+            text-align: center;
+        }
+
+        .history-table td:last-child {
+            min-width: 120px;
+        }
+
+        .import-table details summary {
+            cursor: pointer;
+            color: #1957cc;
+            font-weight: bold;
+            white-space: nowrap;
+        }
+
+        .import-table details p {
+            font-size: 13px;
+            line-height: 1.5;
+            padding: 8px 0;
+            margin: 5px 0;
+            border-bottom: 1px solid #eeeeee;
+        }
+
+        .result-success {
+            color: #256029;
+            font-weight: bold;
+        }
+
+        .result-failed {
+            color: #a12626;
+            font-weight: bold;
+        }
+
+        /* Preview section */
+        .preview-counts {
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 20px;
+            margin: 20px 0;
+        }
+
+        .preview-count {
+            flex: 1;
+            min-width: 120px;
+            padding: 20px;
+            border: 1px solid #dddddd;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .preview-count strong {
+            display: block;
+            font-size: 28px;
+            margin-bottom: 8px;
+        }
+
+        .preview-table td {
+            min-width: 90px;
+            max-width: 250px;
+            overflow-wrap: anywhere;
+        }
+
+        .preview-actions {
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 15px;
+            margin-top: 25px;
+        }
+
+        .preview-actions button {
+            width: auto;
+            min-width: 180px;
+            padding: 12px 25px;
+        }
+
+        #confirm-upload {
+            background-color: #25803c;
+            color: white;
+        }
+
+        #confirm-upload:hover {
+            background-color: #1b6530;
+        }
+
+        #cancel-preview {
+            background-color: #666666;
+            color: white;
+        }
+
+        #import-results,
+        #import-preview {
+            scroll-margin-top: 25px;
+        }
+
+        button:disabled {
+            opacity: 0.65;
+            cursor: not-allowed;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        @media (max-width: 600px) {
+            .admin-page .bulk-import-container {
+                width: 96%;
+                padding: 15px;
+            }
+
+            .bulk-import-container .account-management {
+                padding: 15px;
+            }
+        }
+    </style>
+</head>
+
+<body class="admin-page">
+
+<main class="container bulk-import-container">
+
+    <h1>Bulk Import</h1>
+
+    {% if message %}
+        <p class="message">{{ message }}</p>
+    {% endif %}
+
+    {% if results is defined and results is not none %}
+
+        {% if results['failed'] == 0 %}
+
+            <div class="import-notice import-success" role="status">
+                <strong>Import completed successfully!</strong>
+
+                <p>
+                    All {{ results['imported'] }} records
+                    were successfully imported.
+                </p>
+
+                <a href="#import-results">
+                    View Import Results
+                </a>
+            </div>
+
+        {% elif results['imported'] > 0 %}
+
+            <div class="import-notice import-warning" role="status">
+                <strong>Import completed with some errors.</strong>
+
+                <p>
+                    {{ results['imported'] }} records were successfully
+                    imported and {{ results['failed'] }} records failed.
+                </p>
+
+                <a href="#import-results">
+                    View Import Results
+                </a>
+            </div>
+
+        {% else %}
+
+            <div class="import-notice import-error" role="status">
+                <strong>No records were successfully imported.</strong>
+
+                <p>
+                    Review the failure details before trying again.
+                </p>
+
+                <a href="#import-results">
+                    View Import Results
+                </a>
+            </div>
+
+        {% endif %}
+
+    {% endif %}
+
+    <p>
+        Import multiple users or sponsor organizations
+        using a CSV file.
+    </p>
+
+    <section class="account-management upload-section">
+
+        <h2>Import Records</h2>
+
+        <form method="POST"
+              id="bulk-import-form"
+              enctype="multipart/form-data"
+              action="{{ url_for('admin_bulk_import') }}">
+
+            <input type="hidden"
+                   name="csrf_token"
+                   value="{{ csrf_token() }}">
+
+            <label for="import_type">Import Type</label>
+
+            <select id="import_type" name="import_type" required>
+                <option value="users">Users</option>
+                <option value="organizations">
+                    Sponsor Organizations
+                </option>
+            </select>
+
+            <label for="csv_file">CSV File</label>
+
+            <div class="csv-drop-zone" id="csv-drop-zone">
+
+                <p>
+                    <strong>Drag and drop your CSV file here</strong>
+                </p>
+
+                <p>or</p>
+
+                <input type="file"
+                       id="csv_file"
+                       name="csv_file"
+                       accept=".csv"
+                       required>
+
+                <p id="file-status" aria-live="polite"></p>
+
+                <p>CSV files only — Maximum 1 MB</p>
+
+            </div>
+
+            <div class="import-notice import-info">
+
+                <strong>Before uploading:</strong>
+
+                <p>
+                    Select your import type and CSV file,
+                    then click Preview Records.
+                </p>
+
+                <p>
+                    Review the valid and invalid records below.
+                    Nothing will be saved until you click
+                    Confirm Upload.
+                </p>
+
+            </div>
+
+            <button type="button" id="preview-button">
+                Preview Records
+            </button>
+
+            <div id="preview-progress"
+                 class="import-notice import-info"
+                 role="status"
+                 hidden>
+
+                Validating CSV records. Please wait...
+
+            </div>
+
+            <div id="preview-error"
+                 class="import-notice import-error"
+                 role="alert"
+                 hidden>
+            </div>
+
+            <div id="import-progress"
+                 class="import-notice import-info"
+                 role="status"
+                 hidden>
+
+                <strong>Uploading records...</strong>
+
+                <p>
+                    Please wait while the records are saved.
+                    Do not refresh or leave this page.
+                </p>
+
+            </div>
+
+        </form>
+
+    </section>
+
+    <!-- Preview records before uploading -->
+
+    <section class="account-management"
+             id="import-preview"
+             hidden>
+
+        <h2>Import Preview</h2>
+
+        <div class="import-notice import-info">
+            No records have been saved yet.
+            Review the information below before confirming.
+        </div>
+
+        <div class="preview-counts">
+
+            <div class="preview-count">
+                <strong id="preview-total">0</strong>
+                Total Records
+            </div>
+
+            <div class="preview-count result-success">
+                <strong id="preview-valid">0</strong>
+                Valid Records
+            </div>
+
+            <div class="preview-count result-failed">
+                <strong id="preview-failed">0</strong>
+                Invalid Records
+            </div>
+
+        </div>
+
+        <h3 class="result-success">
+            Records Ready to Import
+        </h3>
+
+        <div class="table-wrapper">
+
+            <table class="import-table preview-table">
+
+                <thead id="valid-preview-head"></thead>
+
+                <tbody id="valid-preview-body"></tbody>
+
+            </table>
+
+        </div>
+
+        <h3 class="result-failed">
+            Records That Will Be Skipped
+        </h3>
+
+        <div class="table-wrapper">
+
+            <table class="import-table preview-table">
+
+                <thead id="failed-preview-head"></thead>
+
+                <tbody id="failed-preview-body"></tbody>
+
+            </table>
+
+        </div>
+
+        <div class="import-notice import-warning">
+            Only valid records will be imported.
+            Invalid records will be skipped and documented
+            in the import history when the upload is processed.
+            Records will be validated again before saving.
+        </div>
+
+        <div class="preview-actions">
+
+            <button type="button" id="confirm-upload">
+                Confirm Upload
+            </button>
+
+            <button type="button" id="cancel-preview">
+                Cancel
+            </button>
+
+        </div>
+
+    </section>
+
+    <!-- CSV Templates -->
+
+    <section class="account-management">
+
+        <h2>CSV Templates</h2>
+
+        <p>
+            Download a template to ensure your CSV file
+            contains the correct columns.
+        </p>
+
+        <a class="button-link"
+           href="{{ url_for('admin_import_template', import_type='users') }}">
+            Download User Template
+        </a>
+
+        <a class="button-link"
+           href="{{ url_for('admin_import_template', import_type='organizations') }}">
+            Download Organization Template
+        </a>
+
+    </section>
+
+    <!-- Final import results -->
+
+    {% if results is defined and results is not none %}
+
+    <section class="account-management" id="import-results">
+
+        <h2>Import Results</h2>
+
+        <p>
+            Total Records:
+            <strong>{{ results['total'] }}</strong>
+        </p>
+
+        <p>
+            Successfully Imported:
+            <span class="result-success">
+                {{ results['imported'] }}
+            </span>
+        </p>
+
+        <p>
+            Failed Records:
+            <span class="result-failed">
+                {{ results['failed'] }}
+            </span>
+        </p>
+
+        {% if results['errors'] %}
+
+        <h3>Failed Records</h3>
+
+        <div class="table-wrapper">
+
+            <table class="import-table">
+
+                <thead>
+                    <tr>
+                        <th>CSV Row</th>
+                        <th>Reason for Failure</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for error in results['errors'] %}
+                    <tr>
+                        <td>{{ error['row'] }}</td>
+                        <td>{{ error['reason'] }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+
+            </table>
+
+        </div>
+
+        {% if results['failure_token'] %}
+
+        <p>
+            Download the failed records, correct the errors,
+            and upload the corrected CSV file again.
+        </p>
+
+        <a class="button-link"
+           href="{{ url_for('admin_download_failed_import',
+                            token=results['failure_token']) }}">
+            Download Failed Records
+        </a>
+
+        <p>
+            This download is available for one hour.
+            Failure details remain in the import history.
+        </p>
+
+        {% endif %}
+
+        {% endif %}
+
+    </section>
+
+    {% endif %}
+
+    <!-- Import History -->
+
+    <section class="account-management">
+
+        <h2>Import History</h2>
+
+        {% if import_history %}
+
+        <div class="table-wrapper">
+
+            <table class="import-table history-table">
+
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Imported By</th>
+                        <th>Import Type</th>
+                        <th>Filename</th>
+                        <th>Total</th>
+                        <th>Imported</th>
+                        <th>Failed</th>
+                        <th>Failure Details</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+
+                    {% for record in import_history %}
+
+                    <tr>
+                        <td>{{ record['event_time'] }}</td>
+
+                        <td>{{ record['admin_name'] }}</td>
+
+                        <td>
+                            {% if record['import_type'] == 'organizations' %}
+                                Organizations
+                            {% elif record['import_type'] == 'users' %}
+                                Users
+                            {% else %}
+                                {{ record['import_type'] }}
+                            {% endif %}
+                        </td>
+
+                        <td>{{ record['filename'] }}</td>
+
+                        <td>{{ record['total'] }}</td>
+
+                        <td class="result-success">
+                            {{ record['imported'] }}
+                        </td>
+
+                        <td>
+                            {% if record['failed'] > 0 %}
+                                <span class="result-failed">
+                                    {{ record['failed'] }}
+                                </span>
+                            {% else %}
+                                0
+                            {% endif %}
+                        </td>
+
+                        <td>
+
+                            {% if record['errors'] %}
+
+                            <details>
+
+                                <summary>View Errors</summary>
+
+                                {% for error in record['errors'] %}
+
+                                    <p>
+                                        {% if error['row'] is not none %}
+                                            <strong>
+                                                Row {{ error['row'] }}:
+                                            </strong>
+                                        {% endif %}
+
+                                        {{ error['reason'] }}
+                                    </p>
+
+                                {% endfor %}
+
+                            </details>
+
+                            {% else %}
+
+                                None
+
+                            {% endif %}
+
+                        </td>
+
+                    </tr>
+
+                    {% endfor %}
+
+                </tbody>
+
+            </table>
+
+        </div>
+
+        {% else %}
+
+        <p>No previous imports found.</p>
+
+        {% endif %}
+
+    </section>
+
+    <div class="actions">
+
+        <a class="button-link"
+           href="{{ url_for('admin_home') }}">
+            Back to Admin Dashboard
+        </a>
+
+    </div>
+
+</main>
+
+<script>
+    const dropZone = document.getElementById("csv-drop-zone");
+    const fileInput = document.getElementById("csv_file");
+    const fileStatus = document.getElementById("file-status");
+    const importForm = document.getElementById("bulk-import-form");
+    const importType = document.getElementById("import_type");
+
+    const previewButton = document.getElementById("preview-button");
+    const previewSection = document.getElementById("import-preview");
+    const previewProgress = document.getElementById("preview-progress");
+    const previewError = document.getElementById("preview-error");
+
+    const confirmButton = document.getElementById("confirm-upload");
+    const cancelButton = document.getElementById("cancel-preview");
+    const importProgress = document.getElementById("import-progress");
+
+    let previewApproved = false;
+    let previewVersion = 0;
+    let submitting = false;
+
+    // Reset preview whenever the selected file or type changes.
+    function resetPreview() {
+        previewVersion++;
+        previewApproved = false;
+        previewSection.hidden = true;
+        previewError.hidden = true;
+        previewProgress.hidden = true;
+        previewButton.disabled = false;
+        confirmButton.disabled = true;
+    }
+
+    // Validate the selected file.
+    function validateFile(files) {
+
+        if (files.length !== 1) {
+            fileInput.value = "";
+            fileStatus.textContent = "Please select one CSV file.";
+            fileStatus.style.color = "red";
+            return false;
+        }
+
+        const file = files[0];
+
+        if (!file.name.toLowerCase().endsWith(".csv")) {
+            fileInput.value = "";
+            fileStatus.textContent = "Only CSV files are allowed.";
+            fileStatus.style.color = "red";
+            return false;
+        }
+
+        if (file.size > 1024 * 1024) {
+            fileInput.value = "";
+            fileStatus.textContent = "File exceeds the 1 MB limit.";
+            fileStatus.style.color = "red";
+            return false;
+        }
+
+        fileStatus.textContent = "Selected: " + file.name;
+        fileStatus.style.color = "green";
+
+        return true;
+    }
+
+    // Drag and drop functionality.
+    dropZone.addEventListener("dragover", function(event) {
+        event.preventDefault();
+        dropZone.classList.add("drag-over");
+    });
+
+    dropZone.addEventListener("dragleave", function(event) {
+        if (!dropZone.contains(event.relatedTarget)) {
+            dropZone.classList.remove("drag-over");
+        }
+    });
+
+    dropZone.addEventListener("drop", function(event) {
+        event.preventDefault();
+
+        dropZone.classList.remove("drag-over");
+
+        if (submitting) {
+            return;
+        }
+
+        resetPreview();
+
+        const files = event.dataTransfer.files;
+
+        if (validateFile(files)) {
+            fileInput.files = files;
+        }
+    });
+
+    fileInput.addEventListener("change", function() {
+
+        resetPreview();
+
+        if (fileInput.files.length === 0) {
+            fileStatus.textContent = "";
+        } else {
+            validateFile(fileInput.files);
+        }
+    });
+
+    importType.addEventListener("change", resetPreview);
+
+    // Convert CSV column names into readable headings.
+    function formatHeading(field) {
+        return field
+            .replaceAll("_", " ")
+            .replace(/\b\w/g, letter => letter.toUpperCase());
+    }
+
+    // Create a table cell safely.
+    function createCell(row, value, heading = false) {
+
+        const cell = document.createElement(
+            heading ? "th" : "td"
+        );
+
+        cell.textContent = value ?? "";
+
+        row.appendChild(cell);
+    }
+
+    // Build the valid and invalid preview tables.
+    function buildPreviewTable(
+        headId,
+        bodyId,
+        fields,
+        records,
+        failed
+    ) {
+
+        const head = document.getElementById(headId);
+        const body = document.getElementById(bodyId);
+
+        head.replaceChildren();
+        body.replaceChildren();
+
+        const headerRow = document.createElement("tr");
+
+        createCell(headerRow, "CSV Row", true);
+
+        fields.forEach(function(field) {
+            createCell(headerRow, formatHeading(field), true);
+        });
+
+        if (failed) {
+            createCell(headerRow, "Reason for Failure", true);
+        }
+
+        head.appendChild(headerRow);
+
+        if (records.length === 0) {
+
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+
+            cell.colSpan = fields.length + (failed ? 2 : 1);
+
+            cell.textContent = failed
+                ? "No invalid records."
+                : "No valid records.";
+
+            row.appendChild(cell);
+            body.appendChild(row);
+
+            return;
+        }
+
+        records.forEach(function(record) {
+
+            const row = document.createElement("tr");
+
+            createCell(row, record.row);
+
+            fields.forEach(function(field) {
+                createCell(row, record.data[field] || "—");
+            });
+
+            if (failed) {
+                createCell(row, record.reason);
+            }
+
+            body.appendChild(row);
+        });
+    }
+
+    // Request a preview without saving any records.
+    previewButton.addEventListener("click", async function() {
+
+        resetPreview();
+
+        if (!validateFile(fileInput.files)) {
+            return;
+        }
+
+        const currentVersion = previewVersion;
+
+        previewButton.disabled = true;
+        previewProgress.hidden = false;
+
+        try {
+
+            const formData = new FormData(importForm);
+
+            const response = await fetch(
+                "{{ url_for('admin_bulk_import_preview') }}",
+                {
+                    method: "POST",
+                    body: formData
+                }
+            );
+
+            const data = await response.json();
+
+            if (currentVersion !== previewVersion) {
+                return;
+            }
+
+            if (!response.ok || data.error) {
+                throw new Error(
+                    data.error || "Unable to preview records."
+                );
+            }
+
+            document.getElementById("preview-total")
+                .textContent = data.total;
+
+            document.getElementById("preview-valid")
+                .textContent = data.valid.length;
+
+            document.getElementById("preview-failed")
+                .textContent = data.failed.length;
+
+            buildPreviewTable(
+                "valid-preview-head",
+                "valid-preview-body",
+                data.fields,
+                data.valid,
+                false
+            );
+
+            buildPreviewTable(
+                "failed-preview-head",
+                "failed-preview-body",
+                data.fields,
+                data.failed,
+                true
+            );
+
+            previewApproved = data.valid.length > 0;
+
+            confirmButton.disabled = !previewApproved;
+
+            confirmButton.textContent =
+                "Confirm Upload (" + data.valid.length + " Records)";
+
+            previewSection.hidden = false;
+
+            previewSection.scrollIntoView({
+                behavior: "smooth"
+            });
+
+        } catch (error) {
+
+            if (currentVersion === previewVersion) {
+                previewError.textContent = error.message;
+                previewError.hidden = false;
+            }
+
+        } finally {
+
+            if (currentVersion === previewVersion) {
+                previewProgress.hidden = true;
+                previewButton.disabled = false;
+            }
+        }
+    });
+
+    // Confirm the actual upload.
+    confirmButton.addEventListener("click", function() {
+
+        if (!previewApproved || submitting) {
+            return;
+        }
+
+        importForm.requestSubmit();
+    });
+
+    // Cancel without saving anything.
+    cancelButton.addEventListener("click", function() {
+
+        resetPreview();
+
+        fileInput.value = "";
+        fileStatus.textContent = "";
+
+        importForm.scrollIntoView({
+            behavior: "smooth"
+        });
+    });
+
+    // Prevent submission without previewing first.
+    importForm.addEventListener("submit", function(event) {
+
+        if (!previewApproved || submitting) {
+            event.preventDefault();
+            return;
+        }
+
+        if (!validateFile(fileInput.files)) {
+            event.preventDefault();
+            resetPreview();
+            return;
+        }
+
+        submitting = true;
+
+        confirmButton.disabled = true;
+        cancelButton.disabled = true;
+        previewButton.disabled = true;
+
+        confirmButton.textContent = "Uploading Records...";
+
+        importProgress.hidden = false;
+
+        importProgress.scrollIntoView({
+            behavior: "smooth"
+        });
+    });
+
+    // Reset controls when returning through browser history.
+    window.addEventListener("pageshow", function(event) {
+
+        if (event.persisted) {
+
+            submitting = false;
+
+            resetPreview();
+
+            cancelButton.disabled = false;
+            importProgress.hidden = true;
+        }
+    });
+</script>
+
+</body>
+
+</html>

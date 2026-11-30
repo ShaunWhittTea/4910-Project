@@ -1,9 +1,18 @@
 import hashlib
 import hmac
+import tempfile
 import os
 import click
 import json
 import secrets
+import csv
+import io
+import re
+import time
+from werkzeug.utils import secure_filename
+from decimal import Decimal, InvalidOperation
+from flask import send_file
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from flask import Flask, flash, render_template, request, session, redirect, url_for
@@ -145,6 +154,854 @@ INVALID_RESET_LINK_MESSAGE = (
 
 def get_audit_actor_id():
     return session.get("impersonator_admin_id") or session.get("user_id")
+
+
+USER_IMPORT_FIELDS = [
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "role",
+    "status",
+    "sponsor_org_id",
+    "shipping_address"
+]
+
+ORG_IMPORT_FIELDS = [
+    "name",
+    "contact_email",
+    "phone",
+    "point_dollar_value",
+    "status"
+]
+
+USER_REQUIRED_FIELDS = [
+    "first_name",
+    "last_name",
+    "email",
+    "role"
+]
+
+ORG_REQUIRED_FIELDS = [
+    "name",
+    "contact_email"
+]
+def valid_import_email(email):
+    return (
+        len(email) <= 255
+        and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)
+        is not None
+    )
+    
+
+def import_organization(row , preview=False):
+    name = row.get("name", "").strip()
+    contact_email = row.get("contact_email", "").strip().lower()
+    phone = row.get("phone", "").strip()
+    point_value = row.get("point_dollar_value", "").strip() or "0.0100"
+    status = row.get("status", "").strip().upper() or "ACTIVE"
+
+    if not name:
+        raise ValueError("Organization name is required.")
+
+    if len(name) > 120:
+        raise ValueError("Organization name exceeds 120 characters.")
+
+    if not valid_import_email(contact_email):
+        raise ValueError("Invalid or missing contact email.")
+
+    if len(phone) > 40:
+        raise ValueError("Phone number exceeds 40 characters.")
+
+    if status not in ("ACTIVE", "SUSPENDED"):
+        raise ValueError("Invalid organization status.")
+
+    try:
+        point_value = Decimal(point_value)
+    except InvalidOperation:
+        raise ValueError("Invalid point dollar value.")
+
+    if not point_value.is_finite():
+        raise ValueError("Invalid point dollar value.")
+
+    if point_value < 0 or point_value > Decimal("999999.9999"):
+        raise ValueError("Point dollar value is out of range.")
+
+    if point_value.as_tuple().exponent < -4:
+        raise ValueError("Point dollar value exceeds four decimal places.")
+
+    existing_org = db.session.execute(
+        text("""
+            SELECT sponsor_org_id
+            FROM sponsor_org
+            WHERE name = :name
+        """),
+        {"name": name}
+    ).first()
+
+    if existing_org:
+        raise ValueError("Organization name already exists.")
+
+    if preview:
+        return
+    result = db.session.execute(
+        text("""
+            INSERT INTO sponsor_org
+                (name, contact_email, phone,
+                 point_dollar_value, status)
+            VALUES
+                (:name, :contact_email, :phone,
+                 :point_dollar_value, :status)
+        """),
+        {
+            "name": name,
+            "contact_email": contact_email,
+            "phone": phone or None,
+            "point_dollar_value": point_value,
+            "status": status
+        }
+    )
+
+    sponsor_org_id = result.lastrowid
+
+    write_audit_log(
+        category="ACCOUNT",
+        actor_user_id=session["user_id"],
+        sponsor_org_id=sponsor_org_id,
+        success=True,
+        reason="Sponsor organization created through bulk import",
+        detail={
+            "action": "BULK_CREATE_ORGANIZATION",
+            "organization_name": name
+        }
+    )
+
+@app.route("/admin/bulk-import/preview", methods=["POST"])
+def admin_bulk_import_preview():
+
+    if session.get("user_id") is None:
+        return redirect(url_for("login"))
+
+    if session.get("role") != "ADMIN":
+        return "Access denied.", 403
+
+    if not valid_csrf_token():
+        return "Invalid CSRF token.", 400
+
+    import_type = request.form.get("import_type")
+    csv_file = request.files.get("csv_file")
+
+    if import_type == "users":
+        fields = USER_IMPORT_FIELDS
+        required_fields = USER_REQUIRED_FIELDS
+        import_function = import_user
+        unique_field = "email"
+
+    elif import_type == "organizations":
+        fields = ORG_IMPORT_FIELDS
+        required_fields = ORG_REQUIRED_FIELDS
+        import_function = import_organization
+        unique_field = "name"
+
+    else:
+        return {"error": "Invalid import type."}, 400
+
+    if not csv_file or not csv_file.filename:
+        return {"error": "Please select a CSV file."}, 400
+
+    if not csv_file.filename.lower().endswith(".csv"):
+        return {"error": "Only CSV files are supported."}, 400
+
+    try:
+        content = csv_file.read(1024 * 1024 + 1)
+
+        if len(content) > 1024 * 1024:
+            raise ValueError("CSV exceeds the 1 MB limit.")
+
+        reader = csv.DictReader(
+            io.StringIO(content.decode("utf-8-sig")),
+            strict=True
+        )
+
+        if not reader.fieldnames:
+            raise ValueError("CSV file is empty.")
+
+        reader.fieldnames = [
+            field.strip().lower()
+            for field in reader.fieldnames
+        ]
+
+        if len(reader.fieldnames) != len(set(reader.fieldnames)):
+            raise ValueError("Duplicate column names.")
+
+        missing_fields = [
+            field for field in required_fields
+            if field not in reader.fieldnames
+        ]
+
+        if missing_fields:
+            raise ValueError(
+                "Missing required columns: "
+                + ", ".join(missing_fields)
+            )
+
+        allowed_fields = fields + [
+            "csv_row", "failure_reason"
+        ]
+
+        unknown_fields = [
+            field for field in reader.fieldnames
+            if field not in allowed_fields
+        ]
+
+        if unknown_fields:
+            raise ValueError(
+                "Unknown columns: "
+                + ", ".join(unknown_fields)
+            )
+
+        rows = []
+
+        for row in reader:
+
+            if None in row or any(
+                value is None for value in row.values()
+            ):
+                raise ValueError(
+                    f"Malformed CSV near line {reader.line_num}."
+                )
+
+            rows.append((reader.line_num, row))
+
+            if len(rows) > 1000:
+                raise ValueError(
+                    "A maximum of 1000 records is allowed."
+                )
+
+        if not rows:
+            raise ValueError("CSV contains no records.")
+
+    except (UnicodeDecodeError, csv.Error):
+        return {"error": "Unable to read CSV file."}, 400
+
+    except ValueError as error:
+        return {"error": str(error)}, 400
+
+    valid_rows = []
+    failed_rows = []
+    seen = set()
+
+    for row_number, row in rows:
+
+        clean_row = {
+            field: row.get(field, "").strip()
+            for field in fields
+        }
+
+        unique_value = clean_row[unique_field].casefold()
+
+        try:
+            if unique_value in seen:
+                raise ValueError(
+                    f"Duplicate {unique_field} within CSV file."
+                )
+
+            import_function(clean_row, preview=True)
+
+            seen.add(unique_value)
+
+            valid_rows.append({
+                "row": row_number,
+                "data": clean_row
+            })
+
+        except ValueError as error:
+
+            failed_rows.append({
+                "row": row_number,
+                "data": clean_row,
+                "reason": str(error)
+            })
+
+        except Exception:
+
+            db.session.rollback()
+
+            app.logger.exception("Bulk import preview failed")
+
+            return {
+                "error": "Unable to validate records."
+            }, 500
+
+    db.session.rollback()
+
+    return {
+        "fields": fields,
+        "total": len(rows),
+        "valid": valid_rows,
+        "failed": failed_rows
+    }
+
+def import_user(row , preview=False):
+    first_name = row.get("first_name", "").strip()
+    last_name = row.get("last_name", "").strip()
+    email = row.get("email", "").strip().lower()
+    phone = row.get("phone", "").strip()
+    role = row.get("role", "").strip().upper()
+    status = row.get("status", "").strip().upper() or "ACTIVE"
+    org_value = row.get("sponsor_org_id", "").strip()
+    shipping_address = row.get("shipping_address", "").strip()
+
+    if not first_name:
+        raise ValueError("First name is required.")
+
+    if not last_name:
+        raise ValueError("Last name is required.")
+
+    if len(first_name) > 80 or len(last_name) > 80:
+        raise ValueError("First or last name exceeds 80 characters.")
+
+    if not valid_import_email(email):
+        raise ValueError("Invalid or missing email address.")
+
+    if len(phone) > 40:
+        raise ValueError("Phone number exceeds 40 characters.")
+
+    if len(shipping_address) > 400:
+        raise ValueError("Shipping address exceeds 400 characters.")
+
+    if role not in ("DRIVER", "SPONSOR"):
+        raise ValueError("Role must be DRIVER or SPONSOR.")
+
+    if status not in ("ACTIVE", "PENDING", "INACTIVE"):
+        raise ValueError("Invalid account status.")
+
+    sponsor_org_id = None
+
+    if org_value:
+        try:
+            sponsor_org_id = int(org_value)
+        except ValueError:
+            raise ValueError("Invalid Sponsor Organization ID.")
+
+        organization = db.session.execute(
+            text("""
+                SELECT sponsor_org_id
+                FROM sponsor_org
+                WHERE sponsor_org_id = :sponsor_org_id
+                  AND status = 'ACTIVE'
+            """),
+            {"sponsor_org_id": sponsor_org_id}
+        ).first()
+
+        if organization is None:
+            raise ValueError(
+                "Sponsor Organization does not exist or is inactive."
+            )
+
+    if role == "SPONSOR" and sponsor_org_id is None:
+        raise ValueError("Sponsor users require a Sponsor Organization.")
+
+    existing_user = db.session.execute(
+        text("""
+            SELECT user_id
+            FROM app_user
+            WHERE email = :email
+        """),
+        {"email": email}
+    ).first()
+
+    if existing_user:
+        raise ValueError("Email already exists.")
+
+    if preview:
+     return
+    password_hash = generate_password_hash(
+        secrets.token_urlsafe(32)
+    )
+
+    result = db.session.execute(
+        text("""
+            INSERT INTO app_user
+                (role, email, password_hash,
+                 first_name, last_name, phone,
+                 status, sponsor_org_id)
+            VALUES
+                (:role, :email, :password_hash,
+                 :first_name, :last_name, :phone,
+                 :status, :sponsor_org_id)
+        """),
+        {
+            "role": role,
+            "email": email,
+            "password_hash": password_hash,
+            "first_name": first_name,
+            "last_name": last_name,
+            "phone": phone or None,
+            "status": status,
+            "sponsor_org_id": sponsor_org_id
+        }
+    )
+
+    user_id = result.lastrowid
+
+    if role == "DRIVER":
+
+        db.session.execute(
+            text("""
+                INSERT INTO driver_profile
+                    (user_id, sponsor_org_id,
+                     point_balance, shipping_address)
+                VALUES
+                    (:user_id, :sponsor_org_id,
+                     0, :shipping_address)
+            """),
+            {
+                "user_id": user_id,
+                "sponsor_org_id": sponsor_org_id,
+                "shipping_address": shipping_address or None
+            }
+        )
+
+        if sponsor_org_id is not None:
+            db.session.execute(
+                text("""
+                    INSERT INTO driver_sponsor_membership
+                        (driver_user_id, sponsor_org_id,
+                         status, point_balance)
+                    VALUES
+                        (:user_id, :sponsor_org_id,
+                         'ACTIVE', 0)
+                """),
+                {
+                    "user_id": user_id,
+                    "sponsor_org_id": sponsor_org_id
+                }
+            )
+
+    write_audit_log(
+        category="ACCOUNT",
+        actor_user_id=session["user_id"],
+        target_user_id=user_id,
+        sponsor_org_id=sponsor_org_id,
+        success=True,
+        reason="User created through bulk import",
+        detail={
+            "action": "BULK_CREATE_USER",
+            "role": role,
+            "status": status
+        }
+    )
+IMPORT_FAILURE_DIR = os.path.join(
+    tempfile.gettempdir(), "widelow_failed_imports"
+)
+
+IMPORT_FILE_LIFETIME = 3600
+
+def clean_failed_imports():
+    os.makedirs(IMPORT_FAILURE_DIR, mode=0o700, exist_ok=True)
+
+    for filename in os.listdir(IMPORT_FAILURE_DIR):
+        path = os.path.join(IMPORT_FAILURE_DIR, filename)
+
+        if os.path.isfile(path):
+            if time.time() - os.path.getmtime(path) > IMPORT_FILE_LIFETIME:
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+def save_failed_import(fields, failed_rows):
+    clean_failed_imports()
+
+    token = secrets.token_hex(32)
+
+    filename = f"{session['user_id']}_{token}.csv"
+
+    path = os.path.join(IMPORT_FAILURE_DIR, filename)
+
+    with open(path, "x", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=fields + ["csv_row", "failure_reason"]
+        )
+
+        writer.writeheader()
+
+        for row in failed_rows:
+            safe_row = {}
+
+            for field, value in row.items():
+                value = str(value)
+
+                # Prevent spreadsheet formula injection.
+                if value.lstrip().startswith(("=", "+", "-", "@")):
+                    value = "'" + value
+
+                safe_row[field] = value
+
+            writer.writerow(safe_row)
+
+    return token
+
+
+def get_import_history():
+    records = db.session.execute(
+        text("""
+            SELECT
+                a.event_time,
+                CONCAT(u.first_name, ' ', u.last_name) AS admin_name,
+                a.detail
+            FROM audit_log AS a
+            LEFT JOIN app_user AS u
+                ON u.user_id = a.actor_user_id
+            WHERE a.category = 'ACCOUNT'
+              AND JSON_UNQUOTE(
+                    JSON_EXTRACT(a.detail, '$.action')
+                  ) = 'BULK_IMPORT'
+            ORDER BY a.event_time DESC, a.audit_id DESC
+            LIMIT 100
+        """)
+    ).mappings().all()
+
+    history = []
+
+    for record in records:
+        detail = record["detail"]
+
+        if isinstance(detail, str):
+            detail = json.loads(detail)
+
+        history.append({
+            "event_time": record["event_time"],
+            "admin_name": record["admin_name"],
+            "import_type": detail.get("import_type"),
+            "filename": detail.get("filename"),
+            "total": detail.get("total", 0),
+            "imported": detail.get("imported", 0),
+            "failed": detail.get("failed", 0),
+            "errors": detail.get("errors", [])
+        })
+
+    return history
+
+
+@app.route("/admin/bulk-import", methods=["GET", "POST"])
+def admin_bulk_import():
+
+    if session.get("user_id") is None:
+        return redirect(url_for("login"))
+
+    if session.get("role") != "ADMIN":
+        return "Access denied.", 403
+
+    message = None
+    results = None
+
+    if request.method == "POST":
+
+        if not valid_csrf_token():
+            return "Invalid CSRF token.", 400
+
+        import_type = request.form.get("import_type")
+        csv_file = request.files.get("csv_file")
+
+        if import_type == "users":
+            fields = USER_IMPORT_FIELDS
+            required_fields = USER_REQUIRED_FIELDS
+            import_function = import_user
+
+        elif import_type == "organizations":
+            fields = ORG_IMPORT_FIELDS
+            required_fields = ORG_REQUIRED_FIELDS
+            import_function = import_organization
+
+        else:
+            return "Invalid import type.", 400
+
+        if not csv_file or not csv_file.filename:
+            message = "Please select a CSV file."
+
+        elif not csv_file.filename.lower().endswith(".csv"):
+            message = "Only CSV files are supported."
+
+        else:
+            filename = secure_filename(csv_file.filename)
+
+            try:
+                # Limit uploaded CSV files to 1 MB.
+                content = csv_file.read(1024 * 1024 + 1)
+
+                if len(content) > 1024 * 1024:
+                    raise ValueError("CSV file exceeds the 1 MB limit.")
+
+                content = content.decode("utf-8-sig")
+
+                reader = csv.DictReader(
+                    io.StringIO(content),
+                    strict=True
+                )
+
+                if not reader.fieldnames:
+                    raise ValueError("CSV file is empty.")
+
+                reader.fieldnames = [
+                    field.strip().lower()
+                    for field in reader.fieldnames
+                ]
+
+                if len(reader.fieldnames) != len(set(reader.fieldnames)):
+                    raise ValueError("CSV contains duplicate column names.")
+
+                missing_fields = [
+                    field for field in required_fields
+                    if field not in reader.fieldnames
+                ]
+
+                if missing_fields:
+                    raise ValueError(
+                        "Missing required columns: "
+                        + ", ".join(missing_fields)
+                    )
+
+                allowed_fields = fields + [
+                    "csv_row", "failure_reason"
+                ]
+
+                unknown_fields = [
+                    field for field in reader.fieldnames
+                    if field not in allowed_fields
+                ]
+
+                if unknown_fields:
+                    raise ValueError(
+                        "Unknown columns: "
+                        + ", ".join(unknown_fields)
+                    )
+
+                # Read the entire CSV before inserting anything.
+                rows = []
+
+                for row in reader:
+                    if None in row or any(
+                        value is None for value in row.values()
+                    ):
+                        raise ValueError(
+                            f"Malformed CSV near line {reader.line_num}."
+                        )
+
+                    rows.append((reader.line_num, row))
+
+                    if len(rows) > 1000:
+                        raise ValueError(
+                            "A maximum of 1000 records is allowed."
+                        )
+
+                if not rows:
+                    raise ValueError("CSV contains no records.")
+
+            except (UnicodeDecodeError, csv.Error):
+                message = "Unable to read the CSV file."
+
+            except ValueError as error:
+                message = str(error)
+
+            if message is not None:
+
+                write_audit_log(
+                    category="ACCOUNT",
+                    actor_user_id=session["user_id"],
+                    success=False,
+                    reason="Bulk import file rejected",
+                    detail={
+                        "action": "BULK_IMPORT",
+                        "import_type": import_type,
+                        "filename": filename,
+                        "total": 0,
+                        "imported": 0,
+                        "failed": 0,
+                        "errors": [
+                            {"row": None, "reason": message}
+                        ]
+                    }
+                )
+
+                db.session.commit()
+
+            else:
+                imported = 0
+                errors = []
+                failed_rows = []
+
+                for row_number, row in rows:
+
+                    clean_row = {
+                        field: row.get(field, "").strip()
+                        for field in fields
+                    }
+
+                    error_reason = None
+
+                    try:
+                        import_function(clean_row)
+
+                        db.session.commit()
+
+                        imported += 1
+
+                    except ValueError as error:
+                        db.session.rollback()
+                        error_reason = str(error)
+
+                    except IntegrityError:
+                        db.session.rollback()
+
+                        error_reason = (
+                            "Duplicate record or database "
+                            "constraint violation."
+                        )
+
+                    except Exception:
+                        db.session.rollback()
+
+                        app.logger.exception(
+                            "Bulk import record failed"
+                        )
+
+                        error_reason = "Database insertion failed."
+
+                    if error_reason is not None:
+
+                        errors.append({
+                            "row": row_number,
+                            "reason": error_reason
+                        })
+
+                        failed_rows.append({
+                            **clean_row,
+                            "csv_row": row_number,
+                            "failure_reason": error_reason
+                        })
+
+                failure_token = None
+
+                if failed_rows:
+                    try:
+                        failure_token = save_failed_import(
+                            fields,
+                            failed_rows
+                        )
+                    except OSError:
+                        app.logger.exception(
+                            "Failed to create error CSV"
+                        )
+                        message = (
+                            "Import completed, but the failed-record "
+                            "download could not be generated."
+                        )
+
+                results = {
+                    "total": len(rows),
+                    "imported": imported,
+                    "failed": len(errors),
+                    "errors": errors,
+                    "failure_token": failure_token
+                }
+
+                # Permanently document the import.
+                write_audit_log(
+                    category="ACCOUNT",
+                    actor_user_id=session["user_id"],
+                    success=len(errors) == 0,
+                    reason="Bulk import completed",
+                    detail={
+                        "action": "BULK_IMPORT",
+                        "import_type": import_type,
+                        "filename": filename,
+                        "total": len(rows),
+                        "imported": imported,
+                        "failed": len(errors),
+                        "errors": errors
+                    }
+                )
+
+                db.session.commit()
+
+    return render_template(
+        "admin_bulk_import.html",
+        message=message,
+        results=results,
+        import_history=get_import_history()
+    )
+
+@app.route("/admin/bulk-import/template/<import_type>")
+def admin_import_template(import_type):
+
+    if session.get("user_id") is None:
+        return redirect(url_for("login"))
+
+    if session.get("role") != "ADMIN":
+        return "Access denied.", 403
+
+    if import_type == "users":
+        fields = USER_IMPORT_FIELDS
+
+    elif import_type == "organizations":
+        fields = ORG_IMPORT_FIELDS
+
+    else:
+        return "Invalid import type.", 400
+
+    output = io.StringIO()
+
+    writer = csv.writer(output)
+    writer.writerow(fields)
+
+    csv_data = io.BytesIO(
+        output.getvalue().encode("utf-8")
+    )
+
+    return send_file(
+        csv_data,
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name=f"{import_type}_template.csv"
+    )
+
+
+@app.route("/admin/bulk-import/failed/<token>")
+def admin_download_failed_import(token):
+
+    if session.get("user_id") is None:
+        return redirect(url_for("login"))
+
+    if session.get("role") != "ADMIN":
+        return "Access denied.", 403
+
+    if not re.fullmatch(r"[a-f0-9]{64}", token):
+        return "Invalid download token.", 400
+
+    clean_failed_imports()
+
+    filename = f"{session['user_id']}_{token}.csv"
+
+    path = os.path.join(
+        IMPORT_FAILURE_DIR,
+        filename
+    )
+
+    if not os.path.isfile(path):
+        return "Failed-record file not found or expired.", 404
+
+    response = send_file(
+        path,
+        mimetype="text/csv",
+        as_attachment=True,
+        download_name="failed_import_records.csv"
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return response
 
 
 def create_driver_notification(
@@ -545,6 +1402,14 @@ def login():
 
         if credentials_are_valid and user["status"] != "ACTIVE":
 
+
+            if user["status"] == "INACTIVE":
+                message = ACCOUNT_UNAVAILABLE_MESSAGE
+                return render_template(
+                    "driver_login.html",
+                    message=message,
+                    email=email,
+                )
             if user["role"] == "DRIVER":
                 # Check whether this driver has submitted an application.
                 application = db.session.execute(
@@ -1064,7 +1929,6 @@ def admin_update():
         message=message
     )
     
-
 @app.route("/admin/users")
 def admin_user_index():
     if session.get("user_id") is None:
@@ -1081,6 +1945,7 @@ def admin_user_index():
                 u.role,
                 u.first_name,
                 u.last_name,
+                u.created_at,
                 u.email,
                 so.sponsor_org_id,
                 so.name AS organization_name
@@ -1109,9 +1974,26 @@ def admin_user_index():
         )
     ).mappings().all()
 
+    # Retrieve all sponsor organizations
+    organizations = db.session.execute(
+        text(
+            """
+            SELECT
+                sponsor_org_id,
+                name,
+                contact_email,
+                status,
+                created_at
+            FROM sponsor_org
+            ORDER BY name ASC
+            """
+        )
+    ).mappings().all()
+
     return render_template(
         "admin_user_index.html",
-        users=users
+        users=users,
+        organizations=organizations
     )
 
 
